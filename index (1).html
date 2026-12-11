@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Text to Video — Free AI</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #0f1220; color: #f2f2f5; }
+  .container { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 28px; margin: 8px 0 4px; }
+  .sub { color: #b9bdd1; margin: 0 0 20px; }
+  label { display: block; font-weight: 600; margin: 16px 0 6px; }
+  textarea, input[type="password"], input[type="text"], select {
+    width: 100%; padding: 12px; font-size: 16px; border-radius: 10px;
+    border: 1px solid #3a3f5c; background: #1a1e33; color: #f2f2f5; outline: none;
+  }
+  textarea:focus, input:focus, select:focus { border-color: #6c8cff; }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  .check { font-weight: 400; margin: 12px 0 0; }
+  .check input { width: auto; }
+  .hint { font-size: 13px; color: #b9bdd1; margin: 6px 0 0; }
+  .hint a { color: #8fb0ff; }
+  button {
+    width: 100%; margin-top: 20px; padding: 14px; font-size: 18px; font-weight: 700;
+    border: none; border-radius: 12px; background: #6c8cff; color: #fff; cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: wait; }
+  #status { margin: 16px 0 0; color: #b9bdd1; min-height: 20px; }
+  #error { margin: 12px 0 0; color: #ff9a9a; white-space: pre-wrap; }
+  video { width: 100%; margin-top: 16px; border-radius: 12px; background: #000; }
+  #download {
+    display: inline-block; margin-top: 12px; padding: 10px 18px; border-radius: 10px;
+    background: #22a06b; color: #fff; text-decoration: none; font-weight: 600;
+  }
+  details { margin-top: 24px; color: #b9bdd1; }
+  details a { color: #8fb0ff; }
+  .note { font-size: 13px; color: #8a8fa8; margin-top: 24px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>🎬 Text to Video</h1>
+  <p class="sub">Type text, get a video. Same free models as <code>text_to_video.py</code> — Veo 3.1 Fast or Wan2.1.</p>
+
+  <label for="prompt">Your text</label>
+  <textarea id="prompt" rows="3" placeholder="a baby dragon flying over snowy mountains at sunset"></textarea>
+
+  <div class="row">
+    <div>
+      <label for="provider">Provider</label>
+      <select id="provider">
+        <option value="gemini">Google Veo 3.1 Fast (free tier)</option>
+        <option value="hf">Hugging Face Wan2.1 (free tier)</option>
+      </select>
+    </div>
+    <div>
+      <label for="aspect">Aspect ratio</label>
+      <select id="aspect">
+        <option value="16:9">16:9 (wide)</option>
+        <option value="9:16">9:16 (vertical)</option>
+      </select>
+    </div>
+  </div>
+
+  <label for="apikey">API key</label>
+  <input id="apikey" type="password" placeholder="Paste your free key here">
+  <p class="hint" id="keyhint"></p>
+
+  <label class="check"><input type="checkbox" id="remember" checked> Remember key in this browser only</label>
+  <label class="check"><input type="checkbox" id="enhance"> Enhance prompt with the free Gemini LLM first</label>
+
+  <button id="generate">Generate video</button>
+
+  <p id="status"></p>
+  <div id="error"></div>
+  <video id="player" controls playsinline style="display:none"></video><br>
+  <a id="download" style="display:none" download="video.mp4">⬇ Download video</a>
+
+  <details>
+    <summary>Where do I get a free key?</summary>
+    <p>Google Gemini (for Veo): <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> — free, no card needed.</p>
+    <p>Hugging Face (for Wan2.1): <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">huggingface.co/settings/tokens</a> — free account, create a token.</p>
+    <p>Free tiers allow a few videos a day, about 5–8 seconds each.</p>
+  </details>
+
+  <p class="note">Your key is stored only in this browser (localStorage) when "Remember key" is ticked. It is never uploaded anywhere except to Google / Hugging Face to generate your video. Never share a key publicly — anyone with it can use your quota.</p>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
+const GEMINI_VIDEO_MODEL = "veo-3.1-fast-generate-preview";
+const HF_MODEL = "Wan-AI/Wan2.1-T2V-14B";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const KEY_HINTS = {
+  gemini: 'Free Gemini key: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>',
+  hf: 'Free Hugging Face token: <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">huggingface.co/settings/tokens</a>',
+};
+
+function refreshHint() {
+  $("keyhint").innerHTML = KEY_HINTS[$("provider").value];
+  $("aspect").disabled = $("provider").value !== "gemini";
+}
+$("provider").addEventListener("change", refreshHint);
+
+// Restore the saved key (browser only).
+const savedKey = localStorage.getItem("ttv_key");
+if (savedKey) $("apikey").value = savedKey;
+refreshHint();
+
+function setStatus(text) { $("status").textContent = text; }
+function setError(text) { $("error").textContent = text || ""; }
+
+async function readJsonError(res) {
+  try {
+    const data = await res.json();
+    return (data.error && data.error.message) || JSON.stringify(data);
+  } catch (e) {
+    return "HTTP " + res.status;
+  }
+}
+
+async function enhancePrompt(prompt, key) {
+  const res = await fetch(
+    GEMINI_BASE + "/models/gemini-2.5-flash:generateContent?key=" + encodeURIComponent(key),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text:
+          "Turn this idea into one detailed text-to-video prompt " +
+          "(one paragraph: vivid visuals, camera movement, lighting, mood; no dialogue):\n\n" + prompt
+        }] }],
+      }),
+    }
+  );
+  if (!res.ok) throw new Error("Prompt enhancement failed: " + (await readJsonError(res)));
+  const data = await res.json();
+  const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+  return text || prompt;
+}
+
+async function generateGemini(prompt, key, aspect) {
+  const res = await fetch(
+    GEMINI_BASE + "/models/" + GEMINI_VIDEO_MODEL + ":generateVideos?key=" + encodeURIComponent(key),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: prompt, config: { aspectRatio: aspect } }),
+    }
+  );
+  if (!res.ok) throw new Error("Video request failed: " + (await readJsonError(res)));
+  let op = await res.json();
+
+  const started = Date.now();
+  while (!op.done) {
+    if (Date.now() - started > 10 * 60 * 1000) throw new Error("Timed out after 10 minutes.");
+    setStatus("Rendering video… " + Math.floor((Date.now() - started) / 1000) + "s (this can take a few minutes)");
+    await sleep(10000);
+    const poll = await fetch(GEMINI_BASE + "/" + op.name + "?key=" + encodeURIComponent(key));
+    if (!poll.ok) throw new Error("Status check failed: " + (await readJsonError(poll)));
+    op = await poll.json();
+  }
+  if (op.error) throw new Error("Video generation failed: " + (op.error.message || JSON.stringify(op.error)));
+  const video = op.response && op.response.generatedVideos && op.response.generatedVideos[0] && op.response.generatedVideos[0].video;
+  if (!video || !video.uri) throw new Error("The model finished but returned no video.");
+  setStatus("Downloading video…");
+  const fileRes = await fetch(video.uri + "?alt=media&key=" + encodeURIComponent(key));
+  if (!fileRes.ok) throw new Error("Download failed: " + (await readJsonError(fileRes)));
+  return await fileRes.blob();
+}
+
+async function generateHF(prompt, token) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const res = await fetch(
+      "https://router.huggingface.co/hf-inference/models/" + HF_MODEL,
+      {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ inputs: prompt }),
+      }
+    );
+    if (res.status === 503) {
+      let wait = 20;
+      try { wait = (await res.json()).estimated_time || 20; } catch (e) { /* keep default */ }
+      setStatus("Model is warming up, retrying in " + Math.ceil(wait) + "s…");
+      await sleep(wait * 1000);
+      continue;
+    }
+    if (!res.ok) throw new Error("Video request failed: " + (await readJsonError(res)));
+    return await res.blob();
+  }
+  throw new Error("Model did not become ready. Please try again in a minute.");
+}
+
+$("generate").addEventListener("click", async () => {
+  const prompt = $("prompt").value.trim();
+  const key = $("apikey").value.trim();
+  const provider = $("provider").value;
+  const btn = $("generate");
+  setError("");
+  if (!prompt) { setError("Type your text first."); return; }
+  if (!key) { setError("Paste your free API key first (see 'Where do I get a free key?')."); return; }
+
+  if ($("remember").checked) localStorage.setItem("ttv_key", key);
+  else localStorage.removeItem("ttv_key");
+
+  btn.disabled = true;
+  $("player").style.display = "none";
+  $("download").style.display = "none";
+  try {
+    let finalPrompt = prompt;
+    if ($("enhance").checked) {
+      if (provider !== "gemini") throw new Error("Prompt enhancement needs the Gemini key. Switch provider to Google Veo, or untick Enhance.");
+      setStatus("Enhancing your prompt…");
+      finalPrompt = await enhancePrompt(prompt, key);
+      setStatus("Enhanced prompt: " + finalPrompt);
+    }
+    setStatus("Sending to " + (provider === "gemini" ? "Google Veo…" : "Hugging Face…"));
+    const blob = provider === "gemini"
+      ? await generateGemini(finalPrompt, key, $("aspect").value)
+      : await generateHF(finalPrompt, key);
+    const url = URL.createObjectURL(blob);
+    const player = $("player");
+    player.src = url;
+    player.style.display = "block";
+    const dl = $("download");
+    dl.href = url;
+    dl.style.display = "inline-block";
+    setStatus("Done! Your video is ready below.");
+  } catch (err) {
+    setError("Something went wrong: " + (err && err.message ? err.message : err));
+    setStatus("");
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
